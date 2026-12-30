@@ -6,6 +6,7 @@
 - A page that answers 403 is rendered with Kitesurf, then Chromium, through Browser Run Quick Actions, before the proxy or Context.dev. Anonymous callers share 200 of these requests a day. A host that refuses both engines skips the step for a day. `QUICK_RENDER_ENGINES = "off"` turns it off.
 
 ### Changed
+- Relative links and images in Markdown are written as absolute addresses, resolved against the page's address after redirects and its `<base>`. In-page `#` links and `format=html` output keep what the page wrote.
 - `www.zhihu.com` no longer uses Context.dev, which never returned one of its pages.
 - Sign-in and fallback-alert emails are sent with Cloudflare Email Sending (`[[send_email]]` binding `EMAIL`) from `noreply@mdget.dev`, instead of Resend. `RESEND_API_KEY` is no longer read; `AUTH_EMAIL_FROM` still overrides the sender if its domain is onboarded to Email Sending.
 - The hosted service moves to `mdget.dev`. `md.genedai.me` still serves the same API, so existing integrations keep working, but its home, docs, robots.txt, sitemap and llms.txt now name `mdget.dev` as canonical. Docs, the MCP server's default API URL, sign-in emails and rate-limit messages use `mdget.dev`.
@@ -16,6 +17,7 @@
 - Conversion cache keys move to `md-cache/v2`, so results cached before the table fixes are no longer served.
 
 ### Fixed
+- The proxy and Context.dev no longer discard a normal page because its scripts mention a captcha or a login type. The WeChat verification rule applies only to WeChat, and the weaker signs only to pages with little visible text.
 - Tables whose cells use `colspan`, such as Wikipedia infoboxes, keep every column. The converter pads each row to the widest row, so Markdown renderers no longer drop the extra cells. Rows whose cells are all empty are left out.
 - Page CSPs allow `https://static.cloudflareinsights.com`, so the Cloudflare Web Analytics beacon now loads. It was blocked before. The portal still allows no third-party scripts.
 - Cloudflare Browser Rendering `/markdown` and `/content` calls no longer send a `render` key, which Cloudflare rejected with HTTP 400 on every request. `engine=cf` now works for callers allowed to use browser rendering. Conversions without `engine=cf`, including batch and deep crawl, no longer try Cloudflare first, since every call launches a billed browser.

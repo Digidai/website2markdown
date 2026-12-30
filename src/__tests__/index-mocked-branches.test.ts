@@ -720,7 +720,7 @@ describe("index mocked branch coverage", () => {
     mocked.proxy.fetchViaProxy.mockResolvedValueOnce({
       status: 200,
       headers: {},
-      body: `<html><body>${"z".repeat(1200)}passport.weibo qrcode_login</body></html>`,
+      body: `<html><body><script>/*${"z".repeat(1200)}*/ var next = "passport.weibo"; var mode = "qrcode_login";</script>Sign in</body></html>`,
     });
 
     const { env } = createMockEnv({

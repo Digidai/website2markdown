@@ -315,6 +315,22 @@ function pageParts(html: string): PageParts {
   };
 }
 
+/**
+ * A login or verification page by weaker signs than detectChallengePage's: words
+ * that a normal page's scripts and forms also use. So only a page with little
+ * visible text counts, and a captcha script alone does not.
+ */
+export function isSparseVerificationPage(html: string): boolean {
+  const lower = html.toLowerCase();
+  const marked =
+    /passport\.weibo|qrcode_login|login_type|cf-browser-verification|cf-challenge/.test(lower) ||
+    (lower.includes("verify") && lower.includes("captcha") && html.length < 5000);
+  const { title, text } = pageParts(html);
+  if (text.replace(/\s/g, "").length > MAX_GENERIC_TEXT_CHARS) return false;
+  return marked || /验证|captcha/i.test(title) ||
+    /安全验证|验证码|当前环境异常|完成验证后|请(?:先)?完成验证|请进行验证|拖动滑块|滑动验证|拼图验证|验证后(?:即可)?继续访问/.test(text);
+}
+
 /** The vendor whose challenge or block page this is, or null for content. */
 export function detectChallengePage(html: string): ChallengeVendor | null {
   const { code, sources, pxCaptcha, hasImage, text, title, headings } = pageParts(html);

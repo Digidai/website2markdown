@@ -10,6 +10,7 @@ type CachedPayload = {
   title: string;
   sourceContentType?: string;
   bodyChars?: number;
+  baseUrl?: string;
 };
 
 /** In-process hot cache to reduce KV roundtrips and JSON parse overhead. */
@@ -132,6 +133,7 @@ function clonePayload(data: CachedPayload): CachedPayload {
     title: data.title,
     ...(data.sourceContentType ? { sourceContentType: data.sourceContentType } : {}),
     ...(typeof data.bodyChars === "number" ? { bodyChars: data.bodyChars } : {}),
+    ...(data.baseUrl ? { baseUrl: data.baseUrl } : {}),
   };
 }
 
@@ -154,6 +156,7 @@ function parseCachedPayload(raw: string): CachedPayload | null {
       ? { sourceContentType: parsed.sourceContentType }
       : {}),
     ...(typeof parsed.bodyChars === "number" ? { bodyChars: parsed.bodyChars } : {}),
+    ...(typeof parsed.baseUrl === "string" && parsed.baseUrl ? { baseUrl: parsed.baseUrl } : {}),
   };
 }
 

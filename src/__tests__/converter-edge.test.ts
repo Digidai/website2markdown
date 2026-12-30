@@ -8,6 +8,7 @@ describe("converter edge behavior", () => {
       markdown: "",
       title: "",
       contentHtml: "",
+      baseUrl: "https://example.com",
     });
   });
 

@@ -588,7 +588,7 @@ export async function executeDeepCrawl(
     let markdown: string | undefined;
     let title: string = converted.title;
     if (payload.includeMarkdown) {
-      const md = htmlToMarkdown(converted.content, url, payload.selector);
+      const md = htmlToMarkdown(converted.content, converted.baseUrl || url, payload.selector);
       markdown = md.markdown;
       if (md.title) title = md.title;
     }

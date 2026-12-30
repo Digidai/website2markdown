@@ -437,6 +437,7 @@ export async function handleExtract(
     let html = item.html || "";
     let markdown = "";
     let title = "";
+    let baseUrl = sourceUrl;
 
     try {
       if (!html) {
@@ -457,6 +458,7 @@ export async function handleExtract(
         );
         html = converted.content;
         title = converted.title;
+        baseUrl = converted.baseUrl || sourceUrl;
       }
 
       const extraction = extractWithStrategy(
@@ -470,7 +472,7 @@ export async function handleExtract(
       if (item.includeMarkdown) {
         const markdownResult = htmlToMarkdown(
           html,
-          sourceUrl || "https://example.invalid/",
+          baseUrl,
           item.selector,
         );
         markdown = markdownResult.markdown;
