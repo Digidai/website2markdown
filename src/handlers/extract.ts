@@ -15,6 +15,7 @@ import {
   BROWSER_CONCURRENCY,
 } from "../config";
 import { isSafeUrl, isValidUrl } from "../security";
+import { withoutBase } from "../base-url";
 import { htmlToMarkdown } from "../converter";
 import {
   extractWithStrategy,
@@ -471,7 +472,7 @@ export async function handleExtract(
 
       if (item.includeMarkdown) {
         const markdownResult = htmlToMarkdown(
-          html,
+          item.html ? html : withoutBase(html),
           baseUrl,
           item.selector,
         );

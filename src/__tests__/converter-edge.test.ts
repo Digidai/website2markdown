@@ -9,6 +9,7 @@ describe("converter edge behavior", () => {
       title: "",
       contentHtml: "",
       baseUrl: "https://example.com",
+      sourceLength: 0,
     });
   });
 

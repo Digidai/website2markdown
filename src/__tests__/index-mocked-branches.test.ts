@@ -65,7 +65,11 @@ vi.mock("../paywall", () => ({
 }));
 
 vi.mock("../converter", () => ({
-  htmlToMarkdown: mocked.converter.htmlToMarkdown,
+  // Mocked results have no links to lengthen, so their source length is the Markdown's.
+  htmlToMarkdown: (...args: unknown[]) => {
+    const result = mocked.converter.htmlToMarkdown(...args);
+    return result && { sourceLength: result.markdown.length, ...result };
+  },
   htmlToText: mocked.converter.htmlToText,
   proxyImageUrls: mocked.converter.proxyImageUrls,
   selectorMatches: mocked.converter.selectorMatches,

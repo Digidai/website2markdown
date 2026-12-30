@@ -142,20 +142,30 @@ function documentBaseUrl(document: any, url: string): string {
   return pageUrl ?? "";
 }
 
-/** Makes relative link and image addresses absolute, so they still work outside the page. In-page "#" links stay as they are. */
-function absolutizeUrls(root: any, baseUrl: string): void {
-  if (!baseUrl) return;
+/**
+ * Makes relative link and image addresses absolute, so they still work outside
+ * the page. In-page "#" links stay as they are. Returns how many characters
+ * this adds to the Markdown.
+ */
+function absolutizeUrls(root: any, baseUrl: string): number {
+  let added = 0;
+  if (!baseUrl) return added;
   for (const [selector, name] of [["a[href]", "href"], ["img[src]", "src"]]) {
     root.querySelectorAll(selector).forEach((el: any) => {
       const value = (el.getAttribute(name) || "").trim();
       if (!value || value.startsWith("#") || /^[a-z][a-z0-9+.-]*:/i.test(value)) return;
       try {
-        el.setAttribute(name, new URL(value, baseUrl).href);
+        // Encoded parentheses, which would end a Markdown link target.
+        const absolute = new URL(value, baseUrl).href.replace(/\(/g, "%28").replace(/\)/g, "%29");
+        el.setAttribute(name, absolute);
+        // Table cells keep only their text.
+        if (!el.closest("table")) added += absolute.length - value.length;
       } catch {
         // Not an address; keep what the page wrote.
       }
     });
   }
+  return added;
 }
 
 /** True when selector matches an element of html; htmlToMarkdown converts the whole page otherwise. */
@@ -171,16 +181,17 @@ export function selectorMatches(html: string, selector: string): boolean {
  * Convert HTML to Markdown using Readability + Turndown.
  * Optionally scope extraction to a CSS selector.
  * Links in the Markdown are absolute; contentHtml keeps the page's own, which
- * resolve against baseUrl. Pass an empty url when the page's address is unknown.
+ * resolve against baseUrl. sourceLength is the Markdown's length with the links
+ * as the page wrote them, for judging how much content there is. Pass an empty url when the page's address is unknown.
  */
 export function htmlToMarkdown(
   html: string,
   url: string,
   selector?: string,
-): { markdown: string; title: string; contentHtml: string; baseUrl: string } {
+): { markdown: string; title: string; contentHtml: string; baseUrl: string; sourceLength: number } {
   const sourceHtml = html || "";
   if (!sourceHtml.trim()) {
-    return { markdown: "", title: "", contentHtml: "", baseUrl: url };
+    return { markdown: "", title: "", contentHtml: "", baseUrl: url, sourceLength: 0 };
   }
 
   // Ensure full document structure
@@ -192,11 +203,13 @@ export function htmlToMarkdown(
   try {
     ({ document } = parseHTML(wrappedHtml));
   } catch {
+    const markdown = fallbackMarkdownFromHtml(sourceHtml);
     return {
-      markdown: fallbackMarkdownFromHtml(sourceHtml),
+      markdown,
       title: "",
       contentHtml: sourceHtml,
       baseUrl: url,
+      sourceLength: markdown.length,
     };
   }
 
@@ -238,28 +251,33 @@ export function htmlToMarkdown(
 
   if (!contentHtml.trim()) {
     const cleanEmptyTitle = title.replace(/[\r\n]+/g, " ").trim();
+    const markdown = cleanEmptyTitle ? `# ${cleanEmptyTitle}` : "";
     return {
-      markdown: cleanEmptyTitle ? `# ${cleanEmptyTitle}` : "",
+      markdown,
       title,
       contentHtml: "",
       baseUrl,
+      sourceLength: markdown.length,
     };
   }
 
   // Parse content into DOM so Turndown receives a node (not a string)
   let markdown = "";
+  let addedChars = 0;
   try {
     const { document: contentDoc } = parseHTML(
       `<html><body>${contentHtml}</body></html>`,
     );
-    absolutizeUrls(contentDoc.body, baseUrl);
+    addedChars = absolutizeUrls(contentDoc.body, baseUrl);
     markdown = turndown.turndown(contentDoc.body as any);
   } catch {
     markdown = fallbackMarkdownFromHtml(contentHtml);
+    addedChars = 0;
   }
 
   if (!markdown.trim()) {
     markdown = fallbackMarkdownFromHtml(contentHtml);
+    addedChars = 0;
   }
 
   // Prepend title as H1 if available and not already present
@@ -268,7 +286,7 @@ export function htmlToMarkdown(
     markdown = `# ${cleanTitle}\n\n${markdown}`;
   }
 
-  return { markdown, title, contentHtml, baseUrl };
+  return { markdown, title, contentHtml, baseUrl, sourceLength: Math.max(0, markdown.length - addedChars) };
 }
 
 /**

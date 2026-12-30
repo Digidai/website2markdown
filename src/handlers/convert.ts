@@ -13,6 +13,7 @@ import {
   needsBrowserRendering,
   fetchWithSafeRedirects,
 } from "../security";
+import { withBaseUrl } from "../base-url";
 import { htmlToMarkdown, proxyImageUrls, selectorMatches } from "../converter";
 import {
   fetchWithBrowser,
@@ -53,7 +54,7 @@ import {
   mediumArticleFromFeed,
   mediumFeedFor,
 } from "../medium-feed";
-import { detectChallengePage, detectChallengeText, isDenialHeading, isSparseVerificationPage, type ChallengeVendor } from "../challenge";
+import { detectChallengePage, detectChallengeText, hasVerificationSigns, isDenialHeading, isSparseVerificationPage, type ChallengeVendor } from "../challenge";
 import {
   extractEmbeddedArticles,
   findWpJsonUrl,
@@ -326,11 +327,12 @@ function originStatusError(response: Response): ConvertError {
  * The WeChat rule takes any mention of a captcha for a wall, so it applies to WeChat only.
  */
 export function isLikelyChallengeHtml(body: string, url: string): boolean {
-  return (
-    (url.includes("mp.weixin.qq.com") && isWechatVerificationHtml(body)) ||
-    detectChallengePage(body) !== null ||
-    isSparseVerificationPage(body)
-  );
+  if (new URL(url).hostname === "mp.weixin.qq.com" && isWechatVerificationHtml(body)) return true;
+  if (detectChallengePage(body) !== null) return true;
+  if (!hasVerificationSigns(body)) return false;
+  // Judged on what the conversion would return, which leaves out hidden text and page chrome.
+  const { markdown, title } = htmlToMarkdown(body, url);
+  return isSparseVerificationPage(body, `${title}\n${markdown}`, markdownBodyChars(markdown));
 }
 
 export function isWechatVerificationHtml(body: string): boolean {
@@ -1225,14 +1227,14 @@ async function tryFetchAndParse(
         applyPaywallHeaders(resolvedUrl, ampHeaders);
         const { signal: ampSignal, cleanup: ampCleanup } = createTimeoutSignal(15_000, abortSignal);
         try {
-          const { response: ampResp } = await fetchWithSafeRedirects(ampUrl, {
+          const { response: ampResp, finalUrl: ampFinalUrl } = await fetchWithSafeRedirects(ampUrl, {
             headers: ampHeaders,
             signal: ampSignal,
           });
           if (ampResp.ok) {
             const ampHtml = stripAmpAccessControls(await ampResp.text());
             if (!looksPaywalled(ampHtml) && ampHtml.length > finalHtml.length / 2) {
-              finalHtml = ampHtml;
+              finalHtml = withBaseUrl(ampHtml, ampFinalUrl, resolvedUrl || targetUrl);
               fallbacks.add("amp");
               challenge = detectChallengePage(ampHtml);
             }
@@ -1250,11 +1252,7 @@ async function tryFetchAndParse(
   throwIfAborted(abortSignal);
   await progress("convert", "Converting to Markdown");
   const conversionUrl = resolvedUrl || targetUrl;
-  // Length without the site's own origin in links, so that writing them out in
-  // full does not make a thin page look long.
-  const originPrefix = `](${new URL(conversionUrl).origin}`;
-  const textLength = (md: string) => md.replaceAll(originPrefix, "](").length;
-  let { markdown, title: extractedTitle, contentHtml, baseUrl } = htmlToMarkdown(
+  let { markdown, title: extractedTitle, contentHtml, baseUrl, sourceLength } = htmlToMarkdown(
     finalHtml,
     conversionUrl,
     selector,
@@ -1266,7 +1264,7 @@ async function tryFetchAndParse(
   if (!challenge && browserRendered && !selector && isDenialHeading(extractedTitle)) {
     if (markdownChallenge(markdown, extractedTitle, false) === "akamai") challenge = "akamai";
     // Or the denial title and nothing else, as Macy's sometimes renders it.
-    else if (textLength(markdown) < 500 && repeatedUnit(markdownWords(markdown)) === markdownWords(extractedTitle)) challenge = "generic";
+    else if (sourceLength < 500 && repeatedUnit(markdownWords(markdown)) === markdownWords(extractedTitle)) challenge = "generic";
   }
   // The challenge page's own text; once another source replaces it, the page is rescued.
   const challengeMarkdown = challenge ? markdown : null;
@@ -1278,7 +1276,7 @@ async function tryFetchAndParse(
     paywallDetected = true;
   }
   // An embedded copy may itself be a preview, so a short page keeps its archive fallback below.
-  const shortBeforeEmbedded = textLength(markdown) < 500;
+  const shortBeforeEmbedded = sourceLength < 500;
   // Pages that hide or hydrate the body with JavaScript often embed all of it
   // as data. A caller's selector targets the page markup, so it skips this.
   if (!selector) {
@@ -1288,18 +1286,21 @@ async function tryFetchAndParse(
       const wp = await fetchWpJsonArticle(rawHtml, conversionUrl, host, extractedTitle, abortSignal);
       if (wp) candidates.push(wp);
     }
-    const embedded = longerEmbeddedArticle(markdown, candidates, conversionUrl);
+    const embedded = longerEmbeddedArticle(
+      markdown, candidates, fallbacks.has("amp") ? conversionUrl : baseUrl,
+    );
     if (embedded) {
       markdown = embedded.markdown;
       extractedTitle = embedded.title || extractedTitle;
       contentHtml = embedded.contentHtml;
       baseUrl = embedded.baseUrl;
+      sourceLength = embedded.sourceLength;
       fallbacks.add(embedded.source);
     }
   }
 
   // 如果 JSON-LD 后仍然被 paywall 挡住，尝试存档源
-  if ((textLength(markdown) < 500 || shortBeforeEmbedded) && stillLooksPaywalled && getPaywallRule(conversionUrl)) {
+  if ((sourceLength < 500 || shortBeforeEmbedded) && stillLooksPaywalled && getPaywallRule(conversionUrl)) {
     const waybackHtml = await trackProvider(env, "wayback", abortSignal, () => fetchWaybackSnapshot(conversionUrl, abortSignal), (html) => Boolean(html));
     if (waybackHtml) {
       const wbResult = htmlToMarkdown(
@@ -1307,18 +1308,19 @@ async function tryFetchAndParse(
         conversionUrl,
         selector,
       );
-      if (wbResult.markdown.length > markdown.length) {
+      if (wbResult.sourceLength > sourceLength) {
         markdown = wbResult.markdown;
         extractedTitle = wbResult.title || extractedTitle;
         contentHtml = wbResult.contentHtml;
         baseUrl = wbResult.baseUrl;
+        sourceLength = wbResult.sourceLength;
         fallbacks.add("wayback_post_convert");
       }
     } else {
       console.debug("Wayback fallback unavailable", { stage: "post_convert" });
     }
 
-    if (textLength(markdown) < 500 || (shortBeforeEmbedded && !fallbacks.has("wayback_post_convert"))) {
+    if (sourceLength < 500 || (shortBeforeEmbedded && !fallbacks.has("wayback_post_convert"))) {
       const archiveHtml = await trackProvider(env, "archive_today", abortSignal, () => fetchArchiveToday(conversionUrl, abortSignal), (html) => Boolean(html));
       if (archiveHtml) {
         const arResult = htmlToMarkdown(
@@ -1326,11 +1328,12 @@ async function tryFetchAndParse(
           conversionUrl,
           selector,
         );
-        if (arResult.markdown.length > markdown.length) {
+        if (arResult.sourceLength > sourceLength) {
           markdown = arResult.markdown;
           extractedTitle = arResult.title || extractedTitle;
           contentHtml = arResult.contentHtml;
           baseUrl = arResult.baseUrl;
+          sourceLength = arResult.sourceLength;
           fallbacks.add("archive_post_convert");
         }
       } else {
@@ -1343,15 +1346,15 @@ async function tryFetchAndParse(
   if (
     providerApiKeysAllowed &&
     (markdown === challengeMarkdown ||
-      (textLength(markdown) < 500 && !browserRendered && contentSources(fallbacks).length === 0 && finalHtml.length > 2000))
+      (sourceLength < 500 && !browserRendered && contentSources(fallbacks).length === 0 && finalHtml.length > 2000))
   ) {
     // A challenge page's wording is no content: any provider text beats it,
     // unless the provider was shown the challenge too.
-    const rescueFloor = markdown === challengeMarkdown ? 0 : textLength(markdown);
+    const rescueFloor = markdown === challengeMarkdown ? 0 : sourceLength;
     // A provider that returns the challenge page failed, for its health stats too.
     const notChallenge = (result: { markdown: string; title?: string }) =>
       !(challenge && isChallengeMarkdown(result.markdown, result.title ?? "", challengeMarkdown ?? ""));
-    const rescues = (result: { markdown: string; title?: string }) => textLength(result.markdown) > rescueFloor && notChallenge(result);
+    const rescues = (result: { markdown: string; title?: string }) => result.markdown.length > rescueFloor && notChallenge(result);
     let firecrawlFailed = false;
     try {
       const firecrawlResult = await trackProvider(env, "firecrawl", abortSignal, () => fetchViaFirecrawl(
@@ -1500,9 +1503,9 @@ function longerEmbeddedArticle(
   markdown: string,
   candidates: EmbeddedArticle[],
   url: string,
-): { source: string; markdown: string; title: string; contentHtml: string; baseUrl: string } | null {
+): { source: string; markdown: string; title: string; contentHtml: string; baseUrl: string; sourceLength: number } | null {
   const current = markdownBodyChars(markdown, Infinity);
-  let best: { source: string; markdown: string; title: string; contentHtml: string; baseUrl: string } | null = null;
+  let best: { source: string; markdown: string; title: string; contentHtml: string; baseUrl: string; sourceLength: number } | null = null;
   let bestChars = Math.max(current * 1.5, current + 300);
   for (const candidate of candidates) {
     const result = htmlToMarkdown(candidate.html, url);
@@ -1903,7 +1906,7 @@ async function tryContextDev(
       return null;
     }
     fallbacks.add("context_dev");
-    return result.html;
+    return withBaseUrl(result.html, result.finalUrl, targetUrl);
   } catch (error) {
     if (abortSignal?.aborted) throw new RequestAbortedError();
     fallbacks.add("context_dev_failed");

@@ -8,6 +8,7 @@ import {
   MAX_SELECTOR_LENGTH,
 } from "../config";
 import { isSafeUrl, isValidUrl } from "../security";
+import { withoutBase } from "../base-url";
 import { htmlToMarkdown } from "../converter";
 import {
   runBfsDeepCrawl,
@@ -588,7 +589,7 @@ export async function executeDeepCrawl(
     let markdown: string | undefined;
     let title: string = converted.title;
     if (payload.includeMarkdown) {
-      const md = htmlToMarkdown(converted.content, converted.baseUrl || url, payload.selector);
+      const md = htmlToMarkdown(withoutBase(converted.content), converted.baseUrl || url, payload.selector);
       markdown = md.markdown;
       if (md.title) title = md.title;
     }
@@ -596,6 +597,7 @@ export async function executeDeepCrawl(
     return {
       url,
       html: converted.content,
+      baseUrl: converted.baseUrl,
       markdown,
       title,
       method: converted.method,
