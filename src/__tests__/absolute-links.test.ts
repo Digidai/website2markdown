@@ -115,6 +115,9 @@ describe("isLikelyChallengeHtml", () => {
     expect(isLikelyChallengeHtml(wall("", `<script src="/qrcode_login.js"></script><p>请扫码登录</p><div hidden>${"隐私条款".repeat(300)}</div>`), url)).toBe(true);
     expect(isLikelyChallengeHtml(wall("<title>Login</title>", '<form id="captcha"><p>Please solve the CAPTCHA to continue.</p><img src="/captcha.png"></form>'), url)).toBe(true);
     expect(isLikelyChallengeHtml(wall("<title>Just a moment...</title>", "<p>Checking your browser before accessing example.com.</p><footer>Performance &amp; security by Cloudflare</footer>"), url)).toBe(true);
+    for (const notice of ["Please verify you are human to continue.", "Confirm that you’re not a robot", "Complete the reCAPTCHA to go on"]) {
+      expect(isLikelyChallengeHtml(wall('<script src="https://www.google.com/recaptcha/api.js"></script>', `<p>${notice}</p><div class="g-recaptcha"></div>`), url)).toBe(true);
+    }
     expect(isLikelyChallengeHtml(wall("<title>身份验证指南</title>", "<p>如何配置双因素认证。</p>"), url)).toBe(false);
     expect(isLikelyChallengeHtml(wall("<title>Contact</title>", "<p>Call us on weekdays. This site is protected by reCAPTCHA.</p>"), url)).toBe(false);
   });

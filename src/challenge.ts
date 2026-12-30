@@ -319,7 +319,7 @@ function pageParts(html: string): PageParts {
 const LOGIN_MARKERS = /passport\.weibo|qrcode_login|login_type|cf-browser-verification|cf-challenge/i;
 /** Words a verification page shows its reader. "Protected by reCAPTCHA" is a footer note on normal pages. */
 const VERIFICATION_WORDS =
-  /安全验证|人机验证|验证码|当前环境异常|请(?:先)?完成验证|请进行验证|拖动滑块|滑动验证|拼图验证|验证后(?:即可)?继续访问|(?<!re|h)captcha/i;
+  /安全验证|人机验证|验证码|当前环境异常|请(?:先)?完成验证|请进行验证|拖动滑块|滑动验证|拼图验证|验证后(?:即可)?继续访问|(?<!re|h)captcha|(?:verify|confirm|prove)(?: that)? you(?: are|['\u2019]re) (?:a )?(?:human|not a (?:ro)?bot)|i(?: am|['\u2019]m) not a robot|(?:complete|solve) the (?:re|h)captcha/i;
 
 /** Whether the HTML has any weaker sign of a login or verification page, so isSparseVerificationPage is worth asking. */
 export function hasVerificationSigns(html: string): boolean {
