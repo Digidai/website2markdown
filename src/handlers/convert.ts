@@ -1593,8 +1593,18 @@ const QUICK_RENDER_REFUSED_TTL_S = 86_400;
 /** Less visible text than this is a loader or an unlabelled bot wall, not the page. */
 const QUICK_RENDER_MIN_TEXT_CHARS = 200;
 
-function isUsableQuickRender({ html, status }: QuickRenderResult): boolean {
-  if (status < 200 || status >= 400 || isLikelyChallengeHtml(html) || detectChallengePage(html)) return false;
+/** A path a site redirects to when it wants a login: that page is not the one asked for. */
+const LOGIN_PATH = /\/(?:log-?in|sign-?in|sso|auth|authorize|account\/login)(?:[/.]|$)/i;
+
+/** Whether the site turned the browser itself away, rather than this one page being gone or thin. */
+function isQuickRenderRefusal({ html, status }: QuickRenderResult): boolean {
+  return BLOCKED_STATUSES.includes(status) || isLikelyChallengeHtml(html) || detectChallengePage(html) !== null;
+}
+
+function isUsableQuickRender(result: QuickRenderResult, requestedUrl: string): boolean {
+  const { html, status, finalUrl } = result;
+  if (status < 200 || status >= 400 || isQuickRenderRefusal(result)) return false;
+  if (LOGIN_PATH.test(new URL(finalUrl).pathname) && !LOGIN_PATH.test(new URL(requestedUrl).pathname)) return false;
   const text = html
     .replace(/<(script|style|noscript|template)\b[^>]*>[\s\S]*?<\/\1>/gi, "")
     .replace(/<[^>]+>/g, "")
@@ -1630,7 +1640,8 @@ async function tryQuickRender(
   if (anonymous) {
     const day = new Date().toISOString().slice(0, 10);
     const budget = await bumpLimit(env, `quick-render-anon:${day}`, QUICK_RENDER_ANON_DAILY_LIMIT, 86_400);
-    if (budget.blocked) {
+    // bumpLimit counts 0 when D1 fails; without a count the cap on billed browsers would not hold.
+    if (budget.blocked || (env.AUTH_DB && budget.count === 0)) {
       fallbacks.add("quick_render_anon_budget_exhausted");
       return null;
     }
@@ -1648,21 +1659,21 @@ async function tryQuickRender(
       const result = await trackProvider(
         env, engine === "kitesurf" ? "kitesurf" : "chromium_quick", abortSignal,
         () => fetchViaQuickRender(env, targetUrl, engine, budgetMs),
-        (r) => (usable = isUsableQuickRender(r)),
+        (r) => (usable = isUsableQuickRender(r, targetUrl)),
       );
       throwIfAborted(abortSignal);
       if (usable) {
         fallbacks.add(engine === "kitesurf" ? "kitesurf" : "chromium_quick");
         return result;
       }
-      refusals++;
+      if (isQuickRenderRefusal(result)) refusals++;
     } catch (error) {
       if (abortSignal?.aborted) throw new RequestAbortedError();
       console.error(`Quick render failed (${engine}):`, errorMessage(error));
     }
   }
   fallbacks.add("quick_render_failed");
-  // Only when every engine got an answer: a timeout or an outage says nothing about the site.
+  // Only when the site refused every engine: a timeout, an outage or one missing page says nothing about it.
   if (refusals === engines.length) {
     await withTimeout(
       env.CACHE_KV.put(refusedKey, "1", { expirationTtl: QUICK_RENDER_REFUSED_TTL_S }),
@@ -2415,7 +2426,8 @@ async function tryStaticFetch(
     } else {
       const blocked = BLOCKED_STATUSES.includes(response.status);
       let rescued: string | null = null;
-      const rendered = response.status === 403
+      // Anonymous callers never have a browser allowance; their daily cap applies instead.
+      const rendered = response.status === 403 && (browserAllowed || !providerApiKeysAllowed)
         ? await tryQuickRender(resolvedUrl, env, fallbacks, abortSignal, progress, !providerApiKeysAllowed)
         : null;
       if (rendered) {

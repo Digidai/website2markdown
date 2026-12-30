@@ -66,6 +66,26 @@ describe("quick render on 403", () => {
     expect(action).toHaveBeenCalledTimes(2);
   });
 
+  it("does not remember a host for one missing page, and rejects a login redirect", async () => {
+    const { action, env, get } = setup(async (_name, options) => options.url.endsWith("/gone")
+      ? answer(ARTICLE, 404)
+      : answer(ARTICLE, 200, "https://www.example.com/login?next=%2Fk"));
+    const put = vi.spyOn(env.CACHE_KV, "put");
+    expect((await get("https://www.example.com/gone")).status).toBe(502);
+    expect((await get("https://www.example.com/k")).status).toBe(502);
+    expect(action).toHaveBeenCalledTimes(4);
+    expect(put.mock.calls.map((c) => String(c[0])).filter((key) => key.startsWith("quick-render-refused:"))).toEqual([]);
+  });
+
+  it("holds the anonymous cap when D1 is down or the day's budget is spent", async () => {
+    for (const [i, first] of [async () => { throw new Error("D1 down"); }, async () => ({ count: 201, expires_at: "2099-01-01T00:00:00.000Z" })].entries()) {
+      const stmt: any = { bind: () => stmt, first, run: async () => ({ meta: {} }), all: async () => ({ results: [] }) };
+      const { action, get } = setup(async () => answer(ARTICLE), { AUTH_DB: { prepare: () => stmt, batch: async () => [] } });
+      await get(`https://www.example.com/capped${i}`);
+      expect(action).not.toHaveBeenCalled();
+    }
+  });
+
   it("does not remember a host after an engine error", async () => {
     const { action, env, get } = setup(async () => { throw new Error("binding down"); });
     const put = vi.spyOn(env.CACHE_KV, "put");
