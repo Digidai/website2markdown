@@ -158,8 +158,10 @@ function absolutizeUrls(root: any, baseUrl: string): number {
         // Encoded parentheses, which would end a Markdown link target.
         const absolute = new URL(value, baseUrl).href.replace(/\(/g, "%28").replace(/\)/g, "%29");
         el.setAttribute(name, absolute);
-        // Table cells keep only their text.
-        if (!el.closest("table")) added += absolute.length - value.length;
+        // Table cells and code blocks keep only their text.
+        const pre = el.closest("pre");
+        const textOnly = el.closest("table") || (pre && (pre.getAttribute("data-lang") || pre.firstChild?.nodeName === "CODE"));
+        if (!textOnly) added += absolute.length - value.length;
       } catch {
         // Not an address; keep what the page wrote.
       }

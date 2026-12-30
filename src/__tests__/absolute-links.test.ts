@@ -48,7 +48,7 @@ describe("absolute links in Markdown", () => {
 
 describe("absolute links and page length", () => {
   it("reports the length with links as the page wrote them", () => {
-    const html = `<div>Loading results ${'<a href="p">p</a> '.repeat(18)}<a href="q"><svg></svg></a><table><tr><td><a href="r">r</a></td></tr></table></div>`;
+    const html = `<div>Loading results ${'<a href="p">p</a> '.repeat(18)}<a href="q"><svg></svg></a><table><tr><td><a href="r">r</a></td></tr></table><pre data-lang="js"><code><a href="s">s</a></code></pre><pre><code><a href="t">t</a></code></pre><pre><a href="u">u</a></pre></div>`;
     const relative = htmlToMarkdown(html, "", "div");
     const absolute = htmlToMarkdown(html, "https://example.com/2026/12/a-long-directory/story", "div");
     expect(absolute.markdown.length).toBeGreaterThan(relative.markdown.length + 500);
@@ -68,6 +68,7 @@ describe("withBaseUrl", () => {
   it("resolves links against where the page ended up", () => {
     expect(link(withBaseUrl(page(""), "https://other.example/v2/story", PAGE))).toContain("(https://other.example/v2/next)");
     expect(link(withBaseUrl(page('<base href="/app/">'), "https://other.example/v2/story", PAGE))).toContain("(https://other.example/app/next)");
+    expect(link(withBaseUrl(page('<!-- <base href="/old/"> --><script>var t = \'<base href="/js/">\'</script>'), "https://other.example/v2/story", PAGE))).toContain("(https://other.example/v2/next)");
     expect(link(withBaseUrl('<div id="x"><a href="next">n</a></div>', "https://other.example/v2/?a=1&b=2", PAGE))).toContain("(https://other.example/v2/next)");
   });
 

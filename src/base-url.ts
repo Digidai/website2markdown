@@ -9,7 +9,8 @@ export function withBaseUrl(html: string, finalUrl: string | undefined, requeste
     const final = new URL(finalUrl);
     if (!/^https?:$/.test(final.protocol) || final.href.split("#")[0] === new URL(requestedUrl).href.split("#")[0]) return html;
     let base = final.href;
-    const own = /<base\b[^>]*?\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/i.exec(html);
+    const own = /<base\b[^>]*?\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/i
+      .exec(html.replace(/<!--[\s\S]*?-->|<(script|template)\b[\s\S]*?<\/\1\s*>/gi, ""));
     if (own) {
       const resolved = new URL((own[1] ?? own[2] ?? own[3]).trim(), final);
       if (/^https?:$/.test(resolved.protocol)) base = resolved.href;
