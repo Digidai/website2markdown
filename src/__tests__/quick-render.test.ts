@@ -47,6 +47,15 @@ describe("quick render on 403", () => {
     expect(action.mock.calls.map(engineOf)).toEqual(["kitesurf"]);
   });
 
+  it("accepts an article whose scripts load a captcha for a form", async () => {
+    const page = ARTICLE.replace("</head>", '<script src="https://www.google.com/recaptcha/api.js"></script><script>var login_type = "captcha";</script></head>');
+    const { action, get } = setup(async () => answer(page));
+    const res = await get("https://www.example.com/captcha-form");
+    expect(res.status).toBe(200);
+    expect(await res.text()).toContain("RENDERED-BODY");
+    expect(action).toHaveBeenCalledTimes(1);
+  });
+
   it("falls through to Chromium when Kitesurf gets a bot wall, an error status or a loader", async () => {
     for (const [i, first] of [answer(WALL, 403), answer(ARTICLE, 403), answer("<html><body>One moment, please...</body></html>"), new Response("{}", { status: 422 })].entries()) {
       const { action, get } = setup(async (_name, options) => options.browser === "kitesurf" ? first : answer(ARTICLE));

@@ -1596,9 +1596,12 @@ const QUICK_RENDER_MIN_TEXT_CHARS = 200;
 /** A path a site redirects to when it wants a login: that page is not the one asked for. */
 const LOGIN_PATH = /\/(?:log-?in|sign-?in|sso|auth|authorize|account\/login)(?:[/.]|$)/i;
 
-/** Whether the site turned the browser itself away, rather than this one page being gone or thin. */
+/**
+ * Whether the site turned the browser itself away, rather than this one page being gone or thin.
+ * Not isLikelyChallengeHtml: its WeChat rule takes any page whose scripts mention a captcha for a wall.
+ */
 function isQuickRenderRefusal({ html, status }: QuickRenderResult): boolean {
-  return BLOCKED_STATUSES.includes(status) || isLikelyChallengeHtml(html) || detectChallengePage(html) !== null;
+  return BLOCKED_STATUSES.includes(status) || detectChallengePage(html) !== null;
 }
 
 function isUsableQuickRender(result: QuickRenderResult, requestedUrl: string): boolean {
