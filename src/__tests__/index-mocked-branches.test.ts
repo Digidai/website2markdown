@@ -65,7 +65,11 @@ vi.mock("../paywall", () => ({
 }));
 
 vi.mock("../converter", () => ({
-  htmlToMarkdown: mocked.converter.htmlToMarkdown,
+  // Mocked results have no links to lengthen, so their source length is the Markdown's.
+  htmlToMarkdown: (...args: unknown[]) => {
+    const result = mocked.converter.htmlToMarkdown(...args);
+    return result && { sourceLength: result.markdown.length, ...result };
+  },
   htmlToText: mocked.converter.htmlToText,
   proxyImageUrls: mocked.converter.proxyImageUrls,
   selectorMatches: mocked.converter.selectorMatches,
@@ -720,7 +724,7 @@ describe("index mocked branch coverage", () => {
     mocked.proxy.fetchViaProxy.mockResolvedValueOnce({
       status: 200,
       headers: {},
-      body: `<html><body>${"z".repeat(1200)}passport.weibo qrcode_login</body></html>`,
+      body: `<html><body><script>/*${"z".repeat(1200)}*/ var next = "passport.weibo"; var mode = "qrcode_login";</script>Sign in</body></html>`,
     });
 
     const { env } = createMockEnv({

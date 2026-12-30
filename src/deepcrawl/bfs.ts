@@ -6,6 +6,8 @@ import type { UrlScorer } from "./scorers";
 export interface DeepCrawlPage {
   url: string;
   html: string;
+  /** What the page's relative links resolve against, when not its own address. */
+  baseUrl?: string;
   markdown?: string;
   title?: string;
   method?: string;
@@ -476,7 +478,7 @@ export async function runBfsDeepCrawl(
       const discoveredLinks: string[] = [];
       const discoveredInPage = new Set<string>();
       if (current.depth < maxDepth && results.length < maxPages) {
-        const rawLinks = extractLinksFromHtml(page.html || "", current.url);
+        const rawLinks = extractLinksFromHtml(page.html || "", page.baseUrl || current.url);
         for (const link of rawLinks) {
           if (visited.has(link.url) || discoveredInPage.has(link.url)) continue;
           const keep = await shouldKeepCandidate(
@@ -658,7 +660,7 @@ export async function runBestFirstDeepCrawl(
 
       let discoveredCount = 0;
       if (current.depth < maxDepth && results.length < maxPages) {
-        const rawLinks = extractLinksFromHtml(page.html || "", current.url);
+        const rawLinks = extractLinksFromHtml(page.html || "", page.baseUrl || current.url);
         const discoveredInPage = new Set<string>();
         for (const link of rawLinks) {
           if (visited.has(link.url) || discoveredInPage.has(link.url)) continue;

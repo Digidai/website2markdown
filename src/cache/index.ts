@@ -10,6 +10,7 @@ type CachedPayload = {
   title: string;
   sourceContentType?: string;
   bodyChars?: number;
+  baseUrl?: string;
 };
 
 /** In-process hot cache to reduce KV roundtrips and JSON parse overhead. */
@@ -132,6 +133,7 @@ function clonePayload(data: CachedPayload): CachedPayload {
     title: data.title,
     ...(data.sourceContentType ? { sourceContentType: data.sourceContentType } : {}),
     ...(typeof data.bodyChars === "number" ? { bodyChars: data.bodyChars } : {}),
+    ...(data.baseUrl ? { baseUrl: data.baseUrl } : {}),
   };
 }
 
@@ -154,6 +156,7 @@ function parseCachedPayload(raw: string): CachedPayload | null {
       ? { sourceContentType: parsed.sourceContentType }
       : {}),
     ...(typeof parsed.bodyChars === "number" ? { bodyChars: parsed.bodyChars } : {}),
+    ...(typeof parsed.baseUrl === "string" && parsed.baseUrl ? { baseUrl: parsed.baseUrl } : {}),
   };
 }
 
@@ -220,7 +223,7 @@ async function urlHash(str: string): Promise<string> {
  *   │ (15s,mem) │    │ (free,colo)│    │ (global)│
  *   └──────────┘    └───────────┘    └─────────┘
  *
- * Format: https://md-cache/v3/{format}/{engine}/{contentHash}
+ * Format: https://md-cache/v4/{format}/{engine}/{contentHash}
  *   contentHash = SHA-256(url|selector|engine), first 16 hex chars
  *   Under 100 chars total, valid URL for Cache API, valid string for KV.
  *
@@ -228,6 +231,7 @@ async function urlHash(str: string): Promise<string> {
  * at once, including per-colo Cache API entries that cannot be purged remotely.
  * v2 (2026-10-31): colspan tables and line breaks in table cells.
  * v3 (2026-11-05): JSON output and the Medium mirror note no longer name the fetching service.
+ * v4 (2026-12-31): absolute links in Markdown, and baseUrl beside HTML.
  */
 async function cacheKey(
   url: string,
@@ -241,7 +245,7 @@ async function cacheKey(
 
   const contentHash = await urlHash(`${url}|${selector || ""}|${engine || ""}`);
   const eng = engine || "default";
-  const key = `https://md-cache/v3/${format}/${eng}/${contentHash}`;
+  const key = `https://md-cache/v4/${format}/${eng}/${contentHash}`;
 
   touchBoundedMap(cacheKeyMemo, memoKey, key, CACHE_KEY_MEMO_CAPACITY);
   return key;

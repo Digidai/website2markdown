@@ -13,6 +13,7 @@ import {
   needsBrowserRendering,
   fetchWithSafeRedirects,
 } from "../security";
+import { withBaseUrl } from "../base-url";
 import { htmlToMarkdown, proxyImageUrls, selectorMatches } from "../converter";
 import {
   fetchWithBrowser,
@@ -53,7 +54,7 @@ import {
   mediumArticleFromFeed,
   mediumFeedFor,
 } from "../medium-feed";
-import { detectChallengePage, detectChallengeText, isDenialHeading, type ChallengeVendor } from "../challenge";
+import { detectChallengePage, detectChallengeText, hasVerificationSigns, isDenialHeading, isSparseVerificationPage, type ChallengeVendor } from "../challenge";
 import {
   extractEmbeddedArticles,
   findWpJsonUrl,
@@ -321,23 +322,17 @@ function originStatusError(response: Response): ConvertError {
   );
 }
 
-export function isLikelyChallengeHtml(body: string): boolean {
-  const lower = body.toLowerCase();
-  return (
-    isWechatVerificationHtml(body) ||
-    detectChallengePage(body) !== null ||
-    (lower.includes("passport.weibo") ||
-      lower.includes("qrcode_login") ||
-      lower.includes("login_type")) ||
-    (lower.includes("verify") &&
-      lower.includes("captcha") &&
-      body.length < 5000) ||
-    lower.includes("cf-browser-verification") ||
-    lower.includes("cf-challenge") ||
-    (lower.includes("just a moment") &&
-      lower.includes("cloudflare") &&
-      body.length < 10000)
-  );
+/**
+ * Whether a proxy or Context.dev page is a bot check or login page, not content.
+ * The WeChat rule takes any mention of a captcha for a wall, so it applies to WeChat only.
+ */
+export function isLikelyChallengeHtml(body: string, url: string): boolean {
+  if (new URL(url).hostname === "mp.weixin.qq.com" && isWechatVerificationHtml(body)) return true;
+  if (detectChallengePage(body) !== null) return true;
+  if (!hasVerificationSigns(body)) return false;
+  // Judged on what the conversion would return, which leaves out hidden text and page chrome.
+  const { markdown, title } = htmlToMarkdown(body, url);
+  return isSparseVerificationPage(body, `${title}\n${markdown}`, markdownBodyChars(markdown));
 }
 
 export function isWechatVerificationHtml(body: string): boolean {
@@ -456,6 +451,8 @@ export interface ConvertResult {
   tokenCount: string;
   /** markdownBodyChars of the markdown before formatting; absent on cache entries written before it was stored. */
   bodyChars?: number;
+  /** What relative links in HTML content resolve against, after redirects and <base>. Absent when not known. */
+  baseUrl?: string;
   sourceContentType: string;
   cached: boolean;
   diagnostics: ConvertDiagnostics;
@@ -523,6 +520,7 @@ export async function convertUrl(
         method: cached.method as ConvertMethod,
         tokenCount: "",
         bodyChars: cached.bodyChars,
+        baseUrl: cached.baseUrl,
         sourceContentType: resolveCachedSourceContentType(
           cached.method,
           cached.sourceContentType,
@@ -1229,14 +1227,14 @@ async function tryFetchAndParse(
         applyPaywallHeaders(resolvedUrl, ampHeaders);
         const { signal: ampSignal, cleanup: ampCleanup } = createTimeoutSignal(15_000, abortSignal);
         try {
-          const { response: ampResp } = await fetchWithSafeRedirects(ampUrl, {
+          const { response: ampResp, finalUrl: ampFinalUrl } = await fetchWithSafeRedirects(ampUrl, {
             headers: ampHeaders,
             signal: ampSignal,
           });
           if (ampResp.ok) {
             const ampHtml = stripAmpAccessControls(await ampResp.text());
             if (!looksPaywalled(ampHtml) && ampHtml.length > finalHtml.length / 2) {
-              finalHtml = ampHtml;
+              finalHtml = withBaseUrl(ampHtml, ampFinalUrl, resolvedUrl || targetUrl);
               fallbacks.add("amp");
               challenge = detectChallengePage(ampHtml);
             }
@@ -1254,7 +1252,7 @@ async function tryFetchAndParse(
   throwIfAborted(abortSignal);
   await progress("convert", "Converting to Markdown");
   const conversionUrl = resolvedUrl || targetUrl;
-  let { markdown, title: extractedTitle, contentHtml } = htmlToMarkdown(
+  let { markdown, title: extractedTitle, contentHtml, baseUrl, sourceLength } = htmlToMarkdown(
     finalHtml,
     conversionUrl,
     selector,
@@ -1266,7 +1264,7 @@ async function tryFetchAndParse(
   if (!challenge && browserRendered && !selector && isDenialHeading(extractedTitle)) {
     if (markdownChallenge(markdown, extractedTitle, false) === "akamai") challenge = "akamai";
     // Or the denial title and nothing else, as Macy's sometimes renders it.
-    else if (markdown.length < 500 && repeatedUnit(markdownWords(markdown)) === markdownWords(extractedTitle)) challenge = "generic";
+    else if (sourceLength < 500 && repeatedUnit(markdownWords(markdown)) === markdownWords(extractedTitle)) challenge = "generic";
   }
   // The challenge page's own text; once another source replaces it, the page is rescued.
   const challengeMarkdown = challenge ? markdown : null;
@@ -1278,7 +1276,7 @@ async function tryFetchAndParse(
     paywallDetected = true;
   }
   // An embedded copy may itself be a preview, so a short page keeps its archive fallback below.
-  const shortBeforeEmbedded = markdown.length < 500;
+  const shortBeforeEmbedded = sourceLength < 500;
   // Pages that hide or hydrate the body with JavaScript often embed all of it
   // as data. A caller's selector targets the page markup, so it skips this.
   if (!selector) {
@@ -1288,17 +1286,21 @@ async function tryFetchAndParse(
       const wp = await fetchWpJsonArticle(rawHtml, conversionUrl, host, extractedTitle, abortSignal);
       if (wp) candidates.push(wp);
     }
-    const embedded = longerEmbeddedArticle(markdown, candidates, conversionUrl);
+    const embedded = longerEmbeddedArticle(
+      markdown, candidates, fallbacks.has("amp") ? conversionUrl : baseUrl,
+    );
     if (embedded) {
       markdown = embedded.markdown;
       extractedTitle = embedded.title || extractedTitle;
       contentHtml = embedded.contentHtml;
+      baseUrl = embedded.baseUrl;
+      sourceLength = embedded.sourceLength;
       fallbacks.add(embedded.source);
     }
   }
 
   // 如果 JSON-LD 后仍然被 paywall 挡住，尝试存档源
-  if ((markdown.length < 500 || shortBeforeEmbedded) && stillLooksPaywalled && getPaywallRule(conversionUrl)) {
+  if ((sourceLength < 500 || shortBeforeEmbedded) && stillLooksPaywalled && getPaywallRule(conversionUrl)) {
     const waybackHtml = await trackProvider(env, "wayback", abortSignal, () => fetchWaybackSnapshot(conversionUrl, abortSignal), (html) => Boolean(html));
     if (waybackHtml) {
       const wbResult = htmlToMarkdown(
@@ -1306,17 +1308,19 @@ async function tryFetchAndParse(
         conversionUrl,
         selector,
       );
-      if (wbResult.markdown.length > markdown.length) {
+      if (wbResult.sourceLength > sourceLength) {
         markdown = wbResult.markdown;
         extractedTitle = wbResult.title || extractedTitle;
         contentHtml = wbResult.contentHtml;
+        baseUrl = wbResult.baseUrl;
+        sourceLength = wbResult.sourceLength;
         fallbacks.add("wayback_post_convert");
       }
     } else {
       console.debug("Wayback fallback unavailable", { stage: "post_convert" });
     }
 
-    if (markdown.length < 500 || (shortBeforeEmbedded && !fallbacks.has("wayback_post_convert"))) {
+    if (sourceLength < 500 || (shortBeforeEmbedded && !fallbacks.has("wayback_post_convert"))) {
       const archiveHtml = await trackProvider(env, "archive_today", abortSignal, () => fetchArchiveToday(conversionUrl, abortSignal), (html) => Boolean(html));
       if (archiveHtml) {
         const arResult = htmlToMarkdown(
@@ -1324,10 +1328,12 @@ async function tryFetchAndParse(
           conversionUrl,
           selector,
         );
-        if (arResult.markdown.length > markdown.length) {
+        if (arResult.sourceLength > sourceLength) {
           markdown = arResult.markdown;
           extractedTitle = arResult.title || extractedTitle;
           contentHtml = arResult.contentHtml;
+          baseUrl = arResult.baseUrl;
+          sourceLength = arResult.sourceLength;
           fallbacks.add("archive_post_convert");
         }
       } else {
@@ -1340,11 +1346,11 @@ async function tryFetchAndParse(
   if (
     providerApiKeysAllowed &&
     (markdown === challengeMarkdown ||
-      (markdown.length < 500 && !browserRendered && contentSources(fallbacks).length === 0 && finalHtml.length > 2000))
+      (sourceLength < 500 && !browserRendered && contentSources(fallbacks).length === 0 && finalHtml.length > 2000))
   ) {
     // A challenge page's wording is no content: any provider text beats it,
     // unless the provider was shown the challenge too.
-    const rescueFloor = markdown === challengeMarkdown ? 0 : markdown.length;
+    const rescueFloor = markdown === challengeMarkdown ? 0 : sourceLength;
     // A provider that returns the challenge page failed, for its health stats too.
     const notChallenge = (result: { markdown: string; title?: string }) =>
       !(challenge && isChallengeMarkdown(result.markdown, result.title ?? "", challengeMarkdown ?? ""));
@@ -1463,7 +1469,7 @@ async function tryFetchAndParse(
     throwIfAborted(abortSignal);
     await setCache(
       env, targetUrl, format,
-      { content: output, method, title: extractedTitle, sourceContentType, bodyChars },
+      { content: output, method, title: extractedTitle, sourceContentType, bodyChars, baseUrl },
       selector, undefined, engine,
     );
   }
@@ -1474,6 +1480,7 @@ async function tryFetchAndParse(
     method,
     tokenCount: "",
     bodyChars,
+    baseUrl,
     sourceContentType,
     cached: false,
     diagnostics: {
@@ -1496,9 +1503,9 @@ function longerEmbeddedArticle(
   markdown: string,
   candidates: EmbeddedArticle[],
   url: string,
-): { source: string; markdown: string; title: string; contentHtml: string } | null {
+): { source: string; markdown: string; title: string; contentHtml: string; baseUrl: string; sourceLength: number } | null {
   const current = markdownBodyChars(markdown, Infinity);
-  let best: { source: string; markdown: string; title: string; contentHtml: string } | null = null;
+  let best: { source: string; markdown: string; title: string; contentHtml: string; baseUrl: string; sourceLength: number } | null = null;
   let bestChars = Math.max(current * 1.5, current + 300);
   for (const candidate of candidates) {
     const result = htmlToMarkdown(candidate.html, url);
@@ -1598,7 +1605,7 @@ const LOGIN_PATH = /\/(?:log-?in|sign-?in|sso|auth|authorize|account\/login)(?:[
 
 /**
  * Whether the site turned the browser itself away, rather than this one page being gone or thin.
- * Not isLikelyChallengeHtml: its WeChat rule takes any page whose scripts mention a captcha for a wall.
+ * Not isLikelyChallengeHtml: that also matches a page that only has a login form.
  */
 function isQuickRenderRefusal({ html, status }: QuickRenderResult): boolean {
   return BLOCKED_STATUSES.includes(status) || detectChallengePage(html) !== null;
@@ -1877,7 +1884,7 @@ async function tryContextDev(
   }
   throwIfAborted(abortSignal);
   await progress?.("fetch", "Fetching page");
-  const usable = (html: string) => html.length > 1000 && !isLikelyChallengeHtml(html);
+  const usable = (html: string) => html.length > 1000 && !isLikelyChallengeHtml(html, targetUrl);
   try {
     const result = await trackProvider(
       env, "context_dev", abortSignal,
@@ -1899,7 +1906,7 @@ async function tryContextDev(
       return null;
     }
     fallbacks.add("context_dev");
-    return result.html;
+    return withBaseUrl(result.html, result.finalUrl, targetUrl);
   } catch (error) {
     if (abortSignal?.aborted) throw new RequestAbortedError();
     fallbacks.add("context_dev_failed");
@@ -2052,7 +2059,7 @@ async function tryProxyRetry(
             candidate.status >= 200 &&
             candidate.status < 400 &&
             candidate.body.length > 1000 &&
-            !isLikelyChallengeHtml(candidate.body),
+            !isLikelyChallengeHtml(candidate.body, targetUrl),
         },
       ));
       fallbacks.add(`proxy_pool_${proxyResult.proxyIndex + 1}_${proxyResult.variant}`);
@@ -2064,12 +2071,12 @@ async function tryProxyRetry(
         headerVariants[0].headers,
         25_000,
         abortSignal,
-      ), (r) => r.status >= 200 && r.status < 400 && r.body.length > 1000 && !isLikelyChallengeHtml(r.body));
+      ), (r) => r.status >= 200 && r.status < 400 && r.body.length > 1000 && !isLikelyChallengeHtml(r.body, targetUrl));
       if (
         proxyResult.status >= 200 &&
         proxyResult.status < 400 &&
         proxyResult.body.length > 1000 &&
-        !isLikelyChallengeHtml(proxyResult.body)
+        !isLikelyChallengeHtml(proxyResult.body, targetUrl)
       ) {
         fallbacks.add("proxy_retry");
         return { html: proxyResult.body, rendered: true };
@@ -2158,7 +2165,7 @@ async function tryDirectProxyFetch(
             candidate.status >= 200 &&
             candidate.status < 300 &&
             candidate.body.length > 1000 &&
-            !isLikelyChallengeHtml(candidate.body)
+            !isLikelyChallengeHtml(candidate.body, targetUrl)
           ) {
             return true;
           }

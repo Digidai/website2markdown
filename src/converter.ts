@@ -127,10 +127,49 @@ function clampRegexInput(input: string): string {
   return lines.join("\n");
 }
 
+/** The address the page's relative links resolve against: its own <base href>, or `url`. Empty when neither is a web address. */
+function documentBaseUrl(document: any, url: string): string {
+  const pageUrl = /^https?:\/\//i.test(url) ? url : undefined;
+  try {
+    const href = document.querySelector("base[href]")?.getAttribute("href")?.trim();
+    if (href) {
+      const base = new URL(href, pageUrl);
+      if (/^https?:$/.test(base.protocol)) return base.href;
+    }
+  } catch {
+    // An unusable <base>: the page's own address applies.
+  }
+  return pageUrl ?? "";
+}
+
 /**
- * Convert HTML to Markdown using Readability + Turndown.
- * Optionally scope extraction to a CSS selector.
+ * Makes relative link and image addresses absolute, so they still work outside
+ * the page. In-page "#" links stay as they are. Returns how many characters
+ * this adds to the Markdown.
  */
+function absolutizeUrls(root: any, baseUrl: string): number {
+  let added = 0;
+  if (!baseUrl) return added;
+  for (const [selector, name] of [["a[href]", "href"], ["img[src]", "src"]]) {
+    root.querySelectorAll(selector).forEach((el: any) => {
+      const value = (el.getAttribute(name) || "").trim();
+      if (!value || value.startsWith("#") || /^[a-z][a-z0-9+.-]*:/i.test(value)) return;
+      try {
+        // Encoded parentheses, which would end a Markdown link target.
+        const absolute = new URL(value, baseUrl).href.replace(/\(/g, "%28").replace(/\)/g, "%29");
+        el.setAttribute(name, absolute);
+        // Table cells and code blocks keep only their text.
+        const pre = el.closest("pre");
+        const textOnly = el.closest("table") || (pre && (pre.getAttribute("data-lang") || pre.firstChild?.nodeName === "CODE"));
+        if (!textOnly) added += absolute.length - value.length;
+      } catch {
+        // Not an address; keep what the page wrote.
+      }
+    });
+  }
+  return added;
+}
+
 /** True when selector matches an element of html; htmlToMarkdown converts the whole page otherwise. */
 export function selectorMatches(html: string, selector: string): boolean {
   try {
@@ -140,14 +179,21 @@ export function selectorMatches(html: string, selector: string): boolean {
   }
 }
 
+/**
+ * Convert HTML to Markdown using Readability + Turndown.
+ * Optionally scope extraction to a CSS selector.
+ * Links in the Markdown are absolute; contentHtml keeps the page's own, which
+ * resolve against baseUrl. sourceLength is the Markdown's length with the links
+ * as the page wrote them, for judging how much content there is. Pass an empty url when the page's address is unknown.
+ */
 export function htmlToMarkdown(
   html: string,
   url: string,
   selector?: string,
-): { markdown: string; title: string; contentHtml: string } {
+): { markdown: string; title: string; contentHtml: string; baseUrl: string; sourceLength: number } {
   const sourceHtml = html || "";
   if (!sourceHtml.trim()) {
-    return { markdown: "", title: "", contentHtml: "" };
+    return { markdown: "", title: "", contentHtml: "", baseUrl: url, sourceLength: 0 };
   }
 
   // Ensure full document structure
@@ -159,26 +205,17 @@ export function htmlToMarkdown(
   try {
     ({ document } = parseHTML(wrappedHtml));
   } catch {
+    const markdown = fallbackMarkdownFromHtml(sourceHtml);
     return {
-      markdown: fallbackMarkdownFromHtml(sourceHtml),
+      markdown,
       title: "",
       contentHtml: sourceHtml,
+      baseUrl: url,
+      sourceLength: markdown.length,
     };
   }
 
-  // Set <base> for Readability to resolve relative links
-  try {
-    const existingBase = document.querySelector("base");
-    if (existingBase) {
-      existingBase.href = url;
-    } else if (document.head) {
-      const base = document.createElement("base");
-      base.href = url;
-      document.head.appendChild(base);
-    }
-  } catch {
-    // Ignore if head is not available
-  }
+  const baseUrl = documentBaseUrl(document, url);
 
   let contentHtml = sourceHtml;
   let title = "";
@@ -216,26 +253,33 @@ export function htmlToMarkdown(
 
   if (!contentHtml.trim()) {
     const cleanEmptyTitle = title.replace(/[\r\n]+/g, " ").trim();
+    const markdown = cleanEmptyTitle ? `# ${cleanEmptyTitle}` : "";
     return {
-      markdown: cleanEmptyTitle ? `# ${cleanEmptyTitle}` : "",
+      markdown,
       title,
       contentHtml: "",
+      baseUrl,
+      sourceLength: markdown.length,
     };
   }
 
   // Parse content into DOM so Turndown receives a node (not a string)
   let markdown = "";
+  let addedChars = 0;
   try {
     const { document: contentDoc } = parseHTML(
       `<html><body>${contentHtml}</body></html>`,
     );
+    addedChars = absolutizeUrls(contentDoc.body, baseUrl);
     markdown = turndown.turndown(contentDoc.body as any);
   } catch {
     markdown = fallbackMarkdownFromHtml(contentHtml);
+    addedChars = 0;
   }
 
   if (!markdown.trim()) {
     markdown = fallbackMarkdownFromHtml(contentHtml);
+    addedChars = 0;
   }
 
   // Prepend title as H1 if available and not already present
@@ -244,7 +288,7 @@ export function htmlToMarkdown(
     markdown = `# ${cleanTitle}\n\n${markdown}`;
   }
 
-  return { markdown, title, contentHtml };
+  return { markdown, title, contentHtml, baseUrl, sourceLength: Math.max(0, markdown.length - addedChars) };
 }
 
 /**

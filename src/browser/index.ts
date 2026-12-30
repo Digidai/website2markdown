@@ -1,6 +1,7 @@
 import puppeteer from "@cloudflare/puppeteer";
 import type { Env, SiteAdapter } from "../types";
 import { errorMessage } from "../utils";
+import { withBaseUrl } from "../base-url";
 import {
   BROWSER_CONCURRENCY,
   BROWSER_TIMEOUT,
@@ -865,6 +866,15 @@ async function fetchWithBrowserFeishu(
   }
 }
 
+/** Where the page ended up, after any redirect. */
+function pageUrl(page: any): string | undefined {
+  try {
+    return page.url();
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Adapter-based browser rendering for non-Feishu sites.
  */
@@ -931,7 +941,7 @@ async function fetchWithBrowserAdapter(
     );
     if (result?.html) {
       await persistSessionProfileAfterRender(env, page, url, result.html, profileApplied, options.sessionProfileScope);
-      return result.html;
+      return withBaseUrl(result.html, pageUrl(page), url);
     }
 
     // Fallback: return raw page content
@@ -942,7 +952,7 @@ async function fetchWithBrowserAdapter(
       abortSignal,
     );
     await persistSessionProfileAfterRender(env, page, url, html, profileApplied, options.sessionProfileScope);
-    return html;
+    return withBaseUrl(html, pageUrl(page), url);
   } catch (error) {
     throw new Error(`Browser rendering failed: ${errorMessage(error)}`);
   } finally {
