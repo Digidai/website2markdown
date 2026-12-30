@@ -322,6 +322,10 @@ For normal fetches, the worker first prefers direct content negotiation by reque
 
 When `CF_ACCOUNT_ID` and `CF_API_TOKEN` are configured, the worker can call Cloudflare Browser Rendering REST endpoints through `src/cf-rest.ts`. This is treated as an early fast path for eligible generic sites.
 
+### Quick render on 403
+
+When the plain fetch gets 403, `src/quick-render.ts` renders the page through `MYBROWSER.quickAction("content")`: Kitesurf first, then Chromium, within 25 seconds together. If both fail, anonymous requests go on to the proxy and signed-in ones to Context.dev. `QUICK_RENDER_ENGINES` selects the engines or turns the step off.
+
 ### 3. Readability + Turndown
 
 For normal HTML pages, the worker fetches HTML, removes obviously useless payloads such as scripts and styles, then runs content extraction through the Readability/Turndown pipeline in `src/converter.ts`.

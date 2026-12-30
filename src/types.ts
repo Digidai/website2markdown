@@ -31,6 +31,11 @@ export interface Env {
   FIRECRAWL_API_KEY?: string;
   /** Context.dev API key; signed-in last-resort fallback for blocked pages. */
   CONTEXT_DEV_API_KEY?: string;
+  /**
+   * Quick render engines tried on a page that answered 403: "kitesurf,chromium"
+   * (also the default when unset), one of them, or "off".
+   */
+  QUICK_RENDER_ENGINES?: string;
   /** Optional Firecrawl API base URL. Defaults to https://api.firecrawl.dev. */
   FIRECRAWL_API_URL?: string;
   /** Optional Firecrawl timeout in milliseconds. */

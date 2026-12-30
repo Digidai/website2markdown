@@ -19,6 +19,11 @@ watch_dir = ["src", "web"]
 [browser]
 binding = "MYBROWSER"
 
+[vars]
+# Engines tried on a page that answered 403, in order: "kitesurf,chromium",
+# one of them, or "off".
+QUICK_RENDER_ENGINES = "kitesurf,chromium"
+
 # KV namespace for caching converted markdown
 [[kv_namespaces]]
 binding = "CACHE_KV"

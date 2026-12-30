@@ -22,6 +22,8 @@ export type ProviderPath =
   | "wayback"
   | "archive_today"
   | "context_dev"
+  | "kitesurf"
+  | "chromium_quick"
   | "freedium";
 
 export type { ProviderPathHealth };
@@ -126,8 +128,16 @@ export function failureRate(row: Pick<ProviderPathHealth, "attempts" | "failures
   return row.attempts > 0 ? row.failures / row.attempts : 0;
 }
 
+/**
+ * These see only pages that already refused the plain fetch, and most of those
+ * refuse a browser too, so only a near-total failure means the path is broken.
+ */
+const RESCUE_ALERT_FAILURE_RATE = 0.95;
+const RESCUE_PATHS = new Set(["kitesurf", "chromium_quick"]);
+
 export function unhealthyPaths(rows: ProviderPathHealth[]): ProviderPathHealth[] {
-  return rows.filter((row) => row.attempts >= ALERT_MIN_ATTEMPTS && failureRate(row) >= ALERT_FAILURE_RATE);
+  return rows.filter((row) => row.attempts >= ALERT_MIN_ATTEMPTS
+    && failureRate(row) >= (RESCUE_PATHS.has(row.path) ? RESCUE_ALERT_FAILURE_RATE : ALERT_FAILURE_RATE));
 }
 
 /**

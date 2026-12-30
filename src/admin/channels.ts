@@ -5,6 +5,7 @@ import { fetchViaCfMarkdown } from "../cf-rest";
 import { fetchViaFirecrawl } from "../firecrawl";
 import { fetchViaContextDev } from "../context-dev";
 import { fetchViaJina } from "../jina";
+import { fetchViaQuickRender, renderEngines } from "../quick-render";
 import { fetchArchiveToday, fetchWaybackSnapshot } from "../paywall";
 import { freediumArticle, freediumUrlFor } from "../medium-feed";
 import { fetchViaProxy, parseProxyPool, parseProxyUrl, type ProxyConfig } from "../proxy";
@@ -62,6 +63,22 @@ const CHANNELS: ChannelSpec[] = [
     test: async (env, host) => {
       const html = await fetchWithBrowser(PROBE_URL, env, host);
       return [`渲染出 ${html.length} 字节 HTML`];
+    },
+  },
+  {
+    id: "quick_render",
+    name: "Kitesurf / Chromium 快速渲染",
+    role: "原站返回 403 时先于代理和 Context.dev 调用：先 Kitesurf，再 Chromium。匿名用户全站每天最多 200 次。QUICK_RENDER_ENGINES 设为 off 可关闭。",
+    paths: ["kitesurf", "chromium_quick"],
+    env: [{ name: "QUICK_RENDER_ENGINES", required: false }],
+    status: (env) => (renderEngines(env).length > 0 ? null : { status: "disabled", note: "QUICK_RENDER_ENGINES 已关闭，或浏览器绑定不可用。" }),
+    test: async (env) => {
+      const details: string[] = [];
+      for (const engine of renderEngines(env)) {
+        const result = await fetchViaQuickRender(env, PROBE_URL, engine, 14_000);
+        details.push(`${engine}：HTTP ${result.status}，${result.html.length} 字节 HTML`);
+      }
+      return details;
     },
   },
   {
@@ -128,7 +145,7 @@ const CHANNELS: ChannelSpec[] = [
   {
     id: "context_dev",
     name: "Context.dev",
-    role: "最后兜底：登录用户在原站拦截或浏览器失败时调用；匿名用户只用于微信等必须渲染的站点，全站每天最多 40 次。免费每月 1,000 次。",
+    role: "最后兜底：登录用户在原站拦截或浏览器失败时调用；匿名用户只用于微信等必须渲染的站点，全站每天最多 25 次。www.zhihu.com 不调用。免费每月 1,000 次。",
     paths: ["context_dev"],
     env: [{ name: "CONTEXT_DEV_API_KEY", required: true }],
     test: async (env) => {
