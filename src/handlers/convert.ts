@@ -39,6 +39,7 @@ import {
 } from "../proxy";
 import { fetchViaBrowserUse } from "../browser-use";
 import { fetchViaContextDev } from "../context-dev";
+import { fetchViaQuickRender, renderEngines, type QuickRenderResult } from "../quick-render";
 import { bumpLimit, peekLimit } from "../middleware/rate-limit-d1";
 import { hasWechatArticleBody, isWechatPageChrome } from "../browser/adapters/wechat";
 import { isFeishuDocumentUrl } from "../browser/adapters/feishu";
@@ -433,6 +434,9 @@ const NOTE_FALLBACKS = new Set([
   "context_dev_retry",
   "context_dev_skipped_slow_host",
   "context_dev_anon_budget_exhausted",
+  "quick_render_failed",
+  "quick_render_host_refused",
+  "quick_render_anon_budget_exhausted",
   "proxy_anon_budget_exhausted",
   "proxy_anon_host_refused",
   "firecrawl_error_fallthrough",
@@ -1576,6 +1580,110 @@ function markdownChallenge(markdown: string, title: string, withHeadings: boolea
 
 // ─── 子函数：浏览器渲染 ──────────────────────────────────────
 
+// ─── 子函数：Kitesurf / Chromium 快速渲染 ────────────────────
+
+/** Anonymous quick renders allowed per UTC day across the whole site, to bound browser hours. */
+const QUICK_RENDER_ANON_DAILY_LIMIT = 200;
+/** Both engines together, so a slow site still leaves time for the proxy or Context.dev. */
+const QUICK_RENDER_DEADLINE_MS = 25_000;
+/** Not worth starting an engine with less time than this left. */
+const QUICK_RENDER_MIN_BUDGET_MS = 4_000;
+/** How long a host that refused every engine skips this step. */
+const QUICK_RENDER_REFUSED_TTL_S = 86_400;
+/** Less visible text than this is a loader or an unlabelled bot wall, not the page. */
+const QUICK_RENDER_MIN_TEXT_CHARS = 200;
+
+/** A path a site redirects to when it wants a login: that page is not the one asked for. */
+const LOGIN_PATH = /\/(?:log-?in|sign-?in|sso|auth|authorize|account\/login)(?:[/.]|$)/i;
+
+/** Whether the site turned the browser itself away, rather than this one page being gone or thin. */
+function isQuickRenderRefusal({ html, status }: QuickRenderResult): boolean {
+  return BLOCKED_STATUSES.includes(status) || isLikelyChallengeHtml(html) || detectChallengePage(html) !== null;
+}
+
+function isUsableQuickRender(result: QuickRenderResult, requestedUrl: string): boolean {
+  const { html, status, finalUrl } = result;
+  if (status < 200 || status >= 400 || isQuickRenderRefusal(result)) return false;
+  if (LOGIN_PATH.test(new URL(finalUrl).pathname) && !LOGIN_PATH.test(new URL(requestedUrl).pathname)) return false;
+  const text = html
+    .replace(/<(script|style|noscript|template)\b[^>]*>[\s\S]*?<\/\1>/gi, "")
+    .replace(/<[^>]+>/g, "")
+    .replace(/\s+/g, "");
+  return text.length >= QUICK_RENDER_MIN_TEXT_CHARS;
+}
+
+/**
+ * Renders a page that answered 403 to the plain fetch: Kitesurf first, then
+ * Chromium. Many of these sites refuse only non-browser clients. Runs before
+ * the proxy and Context.dev, which cost more per page.
+ */
+async function tryQuickRender(
+  targetUrl: string,
+  env: Env,
+  fallbacks: Set<string>,
+  abortSignal: AbortSignal | undefined,
+  progress: StreamProgress,
+  anonymous: boolean,
+): Promise<QuickRenderResult | null> {
+  const engines = renderEngines(env);
+  if (engines.length === 0) return null;
+  const target = new URL(targetUrl);
+  // A browser downloads a PDF instead of rendering it, and WeChat has its own path.
+  if (/\.pdf$/i.test(target.pathname) || target.hostname === "mp.weixin.qq.com") return null;
+
+  const refusedKey = `quick-render-refused:${target.hostname.replace(/\.$/, "")}`;
+  const refused = await withTimeout(env.CACHE_KV.get(refusedKey), PROXY_REFUSED_KV_TIMEOUT_MS, "KV read timed out").catch(() => null);
+  if (refused) {
+    fallbacks.add("quick_render_host_refused");
+    return null;
+  }
+  if (anonymous) {
+    const day = new Date().toISOString().slice(0, 10);
+    const budget = await bumpLimit(env, `quick-render-anon:${day}`, QUICK_RENDER_ANON_DAILY_LIMIT, 86_400);
+    // bumpLimit counts 0 when D1 fails; without a count the cap on billed browsers would not hold.
+    if (budget.blocked || (env.AUTH_DB && budget.count === 0)) {
+      fallbacks.add("quick_render_anon_budget_exhausted");
+      return null;
+    }
+  }
+
+  await progress("browser", "Rendering with browser");
+  const deadline = Date.now() + QUICK_RENDER_DEADLINE_MS;
+  let refusals = 0;
+  for (const engine of engines) {
+    throwIfAborted(abortSignal);
+    const budgetMs = deadline - Date.now();
+    if (budgetMs < QUICK_RENDER_MIN_BUDGET_MS) break;
+    try {
+      let usable = false;
+      const result = await trackProvider(
+        env, engine === "kitesurf" ? "kitesurf" : "chromium_quick", abortSignal,
+        () => fetchViaQuickRender(env, targetUrl, engine, budgetMs),
+        (r) => (usable = isUsableQuickRender(r, targetUrl)),
+      );
+      throwIfAborted(abortSignal);
+      if (usable) {
+        fallbacks.add(engine === "kitesurf" ? "kitesurf" : "chromium_quick");
+        return result;
+      }
+      if (isQuickRenderRefusal(result)) refusals++;
+    } catch (error) {
+      if (abortSignal?.aborted) throw new RequestAbortedError();
+      console.error(`Quick render failed (${engine}):`, errorMessage(error));
+    }
+  }
+  fallbacks.add("quick_render_failed");
+  // Only when the site refused every engine: a timeout, an outage or one missing page says nothing about it.
+  if (refusals === engines.length) {
+    await withTimeout(
+      env.CACHE_KV.put(refusedKey, "1", { expirationTtl: QUICK_RENDER_REFUSED_TTL_S }),
+      PROXY_REFUSED_KV_TIMEOUT_MS,
+      "KV write timed out",
+    ).catch(() => {});
+  }
+  return null;
+}
+
 // ─── 子函数：Context.dev 兜底 ────────────────────────────────
 
 /**
@@ -1746,6 +1854,9 @@ async function tryContextDev(
   if (targetUrl.includes("mp.weixin.qq.com")) return null;
   let host = "";
   try { host = new URL(targetUrl).host; } catch { /* keep "" */ }
+  // 0 of 1,590 requests in December 2026: Zhihu refuses it on question pages,
+  // and those calls used up the anonymous daily budget. zhuanlan does work at times.
+  if (host === "www.zhihu.com") return null;
   const timeoutKey = `context-dev-timeout:${host}`;
   if (host && ((await peekLimit(env, timeoutKey))?.count ?? 0) >= CONTEXT_DEV_HOST_TIMEOUT_LIMIT) {
     fallbacks.add("context_dev_skipped_slow_host");
@@ -2315,7 +2426,15 @@ async function tryStaticFetch(
     } else {
       const blocked = BLOCKED_STATUSES.includes(response.status);
       let rescued: string | null = null;
-      if (blocked && providerApiKeysAllowed) {
+      // Anonymous callers never have a browser allowance; their daily cap applies instead.
+      const rendered = response.status === 403 && (browserAllowed || !providerApiKeysAllowed)
+        ? await tryQuickRender(resolvedUrl, env, fallbacks, abortSignal, progress, !providerApiKeysAllowed)
+        : null;
+      if (rendered) {
+        rescued = rendered.html;
+        // The browser followed any redirect, so links resolve against where it ended.
+        resolvedUrl = rendered.finalUrl;
+      } else if (blocked && providerApiKeysAllowed) {
         rescued = await tryContextDev(resolvedUrl, env, fallbacks, abortSignal, progress);
       } else if (!providerApiKeysAllowed && ANON_PROXY_STATUSES.includes(response.status)) {
         rescued = await tryAnonymousProxy(resolvedUrl, env, fallbacks, abortSignal, progress);
@@ -2343,9 +2462,9 @@ async function tryStaticFetch(
         throw originStatusError(response);
       }
       finalHtml = rescued;
-      method = "proxy+readability+turndown";
-      // Context.dev renders in a browser; the proxy fetch does not.
-      browserRendered = providerApiKeysAllowed;
+      method = rendered ? "browser+readability+turndown" : "proxy+readability+turndown";
+      // Quick renders and Context.dev use a browser; the proxy fetch does not.
+      browserRendered = Boolean(rendered) || providerApiKeysAllowed;
     }
   }
 
